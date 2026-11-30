@@ -97,12 +97,21 @@ class LiquiditySweepStrategy(Strategy):
                             break
                         if ctx.closes[j] > price + 2 * atrv:
                             break
-        # dedupe: the same level re-swept on consecutive hours is one signal,
-        # not four (found: level 3631.35 emitted 4 detections in 5 hours)
+        # dedupe: the same level re-swept within 12 bars is the same signal —
+        # found: level 3631.35 emitted 4 detections in 5 hours; a level swept
+        # again after 12+ bars is a legitimate fresh sweep and still emits
         deduped: list = []
+        last_seen: dict[float, object] = {}
         for d in out:
-            if deduped and d.levels.get("level") == deduped[-1].levels.get("level") and d.direction == deduped[-1].direction:
-                deduped[-1] = d  # keep the newest
+            lvl = d.levels.get("level")
+            anchor = d.anchor_time
+            if lvl is not None:
+                prev = last_seen.get(lvl)
+                if prev is not None and (anchor - prev).total_seconds() < 12 * 3600:
+                    continue
+                last_seen[lvl] = anchor
+            if deduped and lvl == deduped[-1].levels.get("level") and d.direction == deduped[-1].direction:
+                deduped[-1] = d
                 continue
             deduped.append(d)
         return deduped[-10:]

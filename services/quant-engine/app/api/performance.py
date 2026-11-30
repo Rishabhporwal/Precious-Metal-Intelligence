@@ -85,3 +85,68 @@ def summary(symbol: str = Query(default="XAUUSD"), interval: str = Query(default
             for r in rows
         ],
     }
+
+
+@router.post("/walkforward")
+def walkforward(
+    symbol: str = Query(default="XAUUSD"),
+    interval: str = Query(default="1h"),
+    folds: int = Query(default=4, ge=2, le=8),
+    warmup: int = Query(default=100, ge=50, le=400),
+    limit: int = Query(default=3000, ge=400, le=4000),
+) -> dict:
+    """Rolling out-of-sample validation: split the candle history into K
+    sequential folds, backtest each fold (strategy params are FIXED defaults —
+    nothing is fitted on any fold, so every fold is honest out-of-sample).
+    Reports per-fold and aggregate OOS metrics."""
+    symbol = symbol.upper()
+    from app.marketdata import store as md_store
+    from backtesting.engine import run_backtest
+    from providers.base import CandleInterval
+    from strategies.registry import REGISTRY
+
+    with get_pool().connection() as conn:
+        inst = md_store.get_instrument_by_symbol(conn, symbol)
+        if inst is None:
+            raise HTTPException(status_code=404, detail=f"unknown instrument {symbol}")
+        rows = md_store.get_candles(conn, inst["id"], CandleInterval(interval), limit=limit)
+        daily = md_store.get_candles(conn, inst["id"], CandleInterval.DAY_1, limit=400)
+        hourly = md_store.get_candles(conn, inst["id"], CandleInterval.HOUR_1, limit=72)
+
+    # drop Sunday feed artifacts so folds contain real trading bars only
+    rows = [r for r in rows if r["market_ts"].weekday() != 6]
+    if len(rows) < folds * 150:
+        raise HTTPException(status_code=409, detail=f"need >= {folds * 150} candles, have {len(rows)}")
+
+    fold_len = len(rows) // folds
+    per_strategy: dict[str, list] = {}
+    for sid in REGISTRY:
+        fold_results = []
+        for k in range(folds):
+            start = k * fold_len
+            end = (k + 1) * fold_len if k < folds - 1 else len(rows)
+            fold = rows[max(0, start - warmup):end]
+            if len(fold) < 120:
+                continue
+            res = run_backtest(
+                symbol, interval, sid, rows=fold, daily=daily, hourly=hourly,
+                costs={"spread": 0.35, "slippage": 0.05},
+                max_wait_bars=40,
+                oos_fraction=round(warmup / len(fold), 4) if len(fold) > warmup else 0.0,
+            )
+            if "error" in res:
+                fold_results.append({"fold": k + 1, "error": res["error"]})
+                continue
+            fold_results.append({
+                "fold": k + 1,
+                "window": f"{rows[start]['market_ts'].date()} .. {rows[end - 1]['market_ts'].date()}",
+                "oos_metrics": res["oos_metrics"],
+            })
+        oos_trades = sum((f.get("oos_metrics") or {}).get("closed_trades", 0) for f in fold_results if "oos_metrics" in f)
+        wins = sum((f.get("oos_metrics") or {}).get("win_rate", 0) * (f.get("oos_metrics") or {}).get("closed_trades", 0) for f in fold_results if "oos_metrics" in f)
+        per_strategy[sid] = {
+            "folds": fold_results,
+            "total_oos_trades": oos_trades,
+            "aggregate_win_rate": round(wins / oos_trades, 3) if oos_trades else None,
+        }
+    return {"symbol": symbol, "interval": interval, "folds": folds, "strategies": per_strategy}

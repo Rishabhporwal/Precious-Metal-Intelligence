@@ -5,7 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from app.db import get_pool
-from app.predictions import audit_summary, backfill_from_history, grade_pending
+from app.predictions import (
+    audit_summary,
+    backfill_from_history,
+    calibration,
+    grade_pending,
+    montecarlo,
+)
 
 router = APIRouter(prefix="/v1/predictions", tags=["prediction-audit"])
 
@@ -60,6 +66,16 @@ def audit(
             for r in rows
         ],
     }
+
+
+@router.get("/calibration")
+def calib(symbol: str = Query(default="XAUUSD")) -> dict:
+    return calibration(symbol)
+
+
+@router.get("/montecarlo")
+def mc(symbol: str = Query(default="XAUUSD"), runs: int = Query(default=10000, ge=100, le=100000)) -> dict:
+    return montecarlo(symbol, runs)
 
 
 @router.get("/summary")

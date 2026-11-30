@@ -35,6 +35,26 @@ DRIVER_WEIGHTS = {
 }
 
 
+def _cot_delta_week() -> float | None:
+    """Managed-money net COT position, 1-week delta (contracts)."""
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT ON (o.as_of_date) o.as_of_date, o.value
+            FROM macro_observations o
+            WHERE o.series_id = 'COT_GOLD'
+            ORDER BY o.as_of_date DESC
+            LIMIT 2
+            """
+        ).fetchall()
+    if len(rows) < 2:
+        return None
+    latest, prev = rows[0], rows[1]
+    if latest["value"] is None or prev["value"] is None:
+        return None
+    return float(latest["value"]) - float(prev["value"])
+
+
 def _news_net(articles: list[dict]) -> float | None:
     """Driver-weighted net news vote, clipped to ±0.5 (the news weight budget)."""
     votes: list[float] = []
@@ -160,6 +180,7 @@ async def generate(symbol: str = Query(default="XAUUSD")) -> dict:
         events=upcoming_events(10, 1),
         news_net=_news_net(latest_news(30, classified_only=True)),
         gld_delta=(gld_holdings_summary(30) or {}).get("delta_tonnes"),
+        cot_delta=_cot_delta_week(),
     )
     if "error" in v:
         raise HTTPException(status_code=409, detail=v["error"])

@@ -40,6 +40,15 @@ def run_evaluation(symbol: str, interval: CandleInterval, limit: int = 1500) -> 
         daily = store.get_candles(conn, instrument["id"], CandleInterval.DAY_1, limit=400)
         hourly = store.get_candles(conn, instrument["id"], CandleInterval.HOUR_1, limit=72)
 
+    # audit P2: Sunday candles are thin-liquidity feed artifacts (spot gold
+    # barely trades before ~22:00 UTC) — every detector sees them, and one
+    # 3704 open wick faked a Wyckoff spring. Drop them globally at the
+    # context boundary rather than per-strategy.
+    def _not_sunday(row_set: list) -> list:
+        return [r for r in row_set if r["market_ts"].weekday() != 6]
+
+    rows, daily, hourly = _not_sunday(rows), _not_sunday(daily), _not_sunday(hourly)
+
     if len(rows) < 60:
         return {"symbol": symbol, "interval": interval.value, "detections": 0,
                 "skipped": "insufficient candles"}

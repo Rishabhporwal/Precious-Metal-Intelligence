@@ -108,6 +108,8 @@ class FibonacciOTEStrategy(Strategy):
                 zone_hi = end + span * p["ote_high"]
                 zone_lo = end + span * p["ote_low"]
                 inside = zone_lo <= price <= zone_hi
+                if not inside:
+                    return out
                 out.append(
                     Detection(
                         strategy_id=self.strategy_id,

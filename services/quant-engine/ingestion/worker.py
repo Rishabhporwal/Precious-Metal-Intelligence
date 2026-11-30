@@ -171,6 +171,45 @@ def _newest_1min_age(instrument_id: int) -> float | None:
         return None
 
 
+
+
+def _cross_source_price_check() -> None:
+    """Compare the stored newest quote against a second independent source
+    (gold-api.com, free, no key). Found live: gold-api returned $3,652 while
+    Twelve Data + stored candles said $3,627 — a $25 divergence the current
+    'independent check' could not see because it had no comparator. Logs a
+    loud warning when the sources disagree > 0.15%.
+    """
+    import httpx
+
+    with get_pool().connection() as conn:
+        row = conn.execute(
+            """
+            SELECT q.price, q.received_at FROM market_quotes q
+            JOIN instruments i ON i.id = q.instrument_id
+            WHERE i.symbol = 'XAUUSD' ORDER BY q.received_at DESC LIMIT 1
+            """
+        ).fetchone()
+    if row is None:
+        return
+    try:
+        r = httpx.get("https://api.gold-api.com/price/XAU", timeout=10)
+        r.raise_for_status()
+        ext = float(r.json()["price"])
+    except Exception as exc:  # noqa: BLE001 — the check must never break ingestion
+        logger.debug("cross-source check skipped: %s", exc)
+        return
+    ours = float(row["price"])
+    div = abs(ext - ours) / ours
+    if div > 0.0015:
+        logger.error(
+            "PRICE DIVERGENCE: stored %s vs gold-api %s (%.2f%%) — verify feeds "
+            "before trusting levels", f"{ours:.2f}", f"{ext:.2f}", div * 100,
+        )
+    else:
+        logger.info("cross-source check ok: stored %.2f vs gold-api %.2f (%.3f%%)", ours, ext, div * 100)
+
+
 def run() -> None:
     logger.info("ingestion worker starting")
     stop = False
@@ -205,6 +244,8 @@ def run() -> None:
     last_daily_poll = 0.0  # refresh immediately on first loop pass
     last_crypto_candles = 0.0
     last_crypto_deriv = 0.0
+    CROSSCHECK_SECONDS = int(os.environ.get("CROSSCHECK_SECONDS", "1800"))
+    last_crosscheck = 0.0
     CRYPTO_CANDLES_SECONDS = int(os.environ.get("CRYPTO_CANDLES_SECONDS", "900"))   # 15 min, 3w
     CRYPTO_DERIV_SECONDS = int(os.environ.get("CRYPTO_DERIV_SECONDS", "1800"))      # 30 min, 9w
 
@@ -279,6 +320,9 @@ def run() -> None:
         # --- crypto order flow (BTC/ETH/SOL, OpenMarket free tier) ---
         now_mono = time.monotonic()
         try:
+            if now_mono - last_crosscheck >= CROSSCHECK_SECONDS:
+                last_crosscheck = now_mono
+                _cross_source_price_check()
             if now_mono - last_crypto_candles >= CRYPTO_CANDLES_SECONDS:
                 last_crypto_candles = now_mono
                 crypto.sync_candles()

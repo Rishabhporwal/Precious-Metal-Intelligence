@@ -45,6 +45,7 @@ def _direction_score(
     strategy_bias: dict,
     news_net: float | None,
     gld_delta: float | None = None,
+    cot_delta: float | None = None,
 ) -> tuple[float, list[dict]]:
     """Weighted votes -> score in roughly [-4.5, +4.5]. Positive = bullish."""
     score = 0.0
@@ -107,6 +108,21 @@ def _direction_score(
                 f"Investors {'added' if gld_delta > 0 else 'pulled'} about {abs(gld_delta):.0f} tonnes "
                 f"{'into' if gld_delta > 0 else 'out of'} the biggest gold fund this month — "
                 f"physical demand is {'rising' if gld_delta > 0 else 'falling'}."
+            ),
+            "vote": v,
+        })
+    # positioning: CFTC managed-money net futures position, 1-week delta.
+    # Weekly data (Tuesday report); ±2k contracts over a week is noise.
+    if cot_delta is not None and abs(cot_delta) >= 2000:
+        v = W_GLD if cot_delta > 0 else -W_GLD
+        score += v
+        drivers.append({
+            "source": "positioning",
+            "label": f"COT managed-money net {'+' if cot_delta > 0 else ''}{cot_delta / 1000:.1f}k contracts (1w)",
+            "plain": (
+                f"Leveraged speculators {'added' if cot_delta > 0 else 'trimmed'} "
+                f"{'longs' if cot_delta > 0 else 'exposure'} this week — "
+                f"institutional positioning is {'shifting toward' if cot_delta > 0 else 'backing away from'} gold."
             ),
             "vote": v,
         })
@@ -261,6 +277,7 @@ def build_verdict(
     events: list[dict],
     news_net: float | None,
     gld_delta: float | None = None,
+    cot_delta: float | None = None,
 ) -> dict:
     now = datetime.now(UTC)
     if quote_price is None:
@@ -317,7 +334,8 @@ def build_verdict(
             trend_hourly = "up" if e20 > e50 * 1.0005 else "down" if e20 < e50 * 0.9995 else "sideways"
 
     score, drivers, evidence_split = _direction_score(
-        trend_daily, trend_hourly, strategy_bias, news_net, gld_delta)
+        trend_daily, trend_hourly, strategy_bias, news_net, gld_delta,
+        cot_delta=cot_delta)
 
     veto, veto_events = event_veto(events, now)
 

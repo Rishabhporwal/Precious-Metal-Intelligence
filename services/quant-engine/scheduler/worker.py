@@ -57,6 +57,29 @@ def sync_macro(fred: FredProvider) -> None:
     logger.info("FRED sync: %d observations fetched, %d new rows", len(rows), written)
 
 
+# Official FOMC decision dates (statement = day 2 of the meeting, 2pm EST).
+# 2026 verified from federalreserve.gov/monetarypolicy/fomccalendars.htm and
+# chicagofed.org (both agree); 2027 derived from the Fed's published blackout
+# calendar (blackout ends the Thursday after the meeting).
+FOMC_SEED: list[str] = [
+    "2026-12-09",
+    "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+    "2027-07-28", "2027-09-15", "2027-10-27", "2027-12-08",
+]
+
+
+def sync_fomc_seed() -> None:
+    """Seed scheduled FOMC decisions — the veto's HIGH_IMPACT matcher keys on
+    'fomc', so a seeded row automatically stands the engine down 48h ahead."""
+    events = [
+        {"source": "fomc_schedule", "release_name": "FOMC Decision",
+         "series_id": None, "event_date": d, "actual_value": None, "units": None}
+        for d in FOMC_SEED
+    ]
+    written = insert_economic_events(events)
+    logger.info("FOMC seed: %d dates upserted (%d written)", len(events), written)
+
+
 def sync_calendar(fred: FredProvider) -> None:
     if not fred.api_key:
         return
@@ -88,6 +111,31 @@ def sync_news() -> None:
     articles = fetch_all_news()
     written = insert_news(articles)
     logger.info("news sync: %d articles fetched, %d new rows", len(articles), written)
+
+
+def sync_news_backlog() -> None:
+    """Classify the unclassified news backlog until it is under control.
+
+    The 12h analysis cycle (limit 30) cannot keep up with feed inflow — found
+    76 unclassified vs 20 classified in 48h, and the verdict's news vote went
+    silent on the stale minority. Runs every 6h: ~4-8 extra LLM calls/day.
+    """
+    import asyncio
+
+    from app.api.analyst import classify_news
+    from app.db import get_pool
+
+    with get_pool().connection() as conn:
+        row = conn.execute(
+            "SELECT count(*) FROM news_articles WHERE classified = false AND fetched_at > now() - interval '7 days'"
+        ).fetchone()
+    backlog = row["count"] if row else 0
+    if backlog < 10:
+        logger.info("news backlog ok (%s unclassified)", backlog)
+        return
+    limit = min(80, backlog)
+    cls = asyncio.run(classify_news(limit=limit))
+    logger.info("news catch-up: %s of %s classified", str(cls)[:60], backlog)
 
 
 def sync_analysis() -> None:
@@ -222,7 +270,7 @@ def run() -> None:
     # initial syncs
     sync_macro(fred)
     last["macro"] = time.monotonic()
-    sync_calendar(fred)
+    sync_calendar(fred); sync_fomc_seed()
     last["calendar"] = time.monotonic()
     sync_cftc(cftc)
     last["cftc"] = time.monotonic()
@@ -250,11 +298,15 @@ def run() -> None:
                 sync_macro(fred)
                 last["macro"] = now
             if now - last["calendar"] >= CALENDAR_INTERVAL:
-                sync_calendar(fred)
+                sync_calendar(fred); sync_fomc_seed()
                 last["calendar"] = now
             if now - last["cftc"] >= CFTC_INTERVAL:
                 sync_cftc(cftc)
                 last["cftc"] = now
+            try:
+                sync_news_backlog()
+            except Exception as exc:  # noqa: BLE001 — classification must not kill the cycle
+                logger.warning("news backlog catch-up failed: %s", exc)
             if now - last["news"] >= NEWS_INTERVAL:
                 sync_news()
                 last["news"] = now

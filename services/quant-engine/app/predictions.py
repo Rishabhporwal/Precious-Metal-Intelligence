@@ -21,9 +21,28 @@ def snapshot_plan(verdict: dict, verdict_id: int) -> int | None:
     if plan.get("stop") is None or plan.get("t1") is None:
         return None
     with get_pool().connection() as conn:
-        # a newer plan supersedes the still-pending one — otherwise every
-        # regeneration floods the audit with overlapping predictions that
-        # expire unfilled and drown the real accuracy signal
+        # snapshot dedup: the engine regenerates every cycle and used to flood
+        # the audit (32 of 45 entries superseded unfilled). Only a MATERIALLY
+        # different plan (entry/stop/T1 moved beyond noise) supersedes the
+        # pending one; near-identical regenerations are skipped entirely.
+        pending = conn.execute(
+            """
+            SELECT direction, entry_low, entry_high, stop, t1, t2
+            FROM prediction_audit WHERE symbol = %s AND status = 'pending'
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (verdict["symbol"],),
+        ).fetchone()
+        if pending is not None:
+            same_dir = (pending["direction"] or "") == (verdict.get("direction") or "")
+            close = (
+                pending["stop"] is not None and plan.get("stop") is not None
+                and abs(float(pending["stop"]) - float(plan["stop"])) < 6
+                and pending["t1"] is not None and plan.get("t1") is not None
+                and abs(float(pending["t1"]) - float(plan["t1"])) < 6
+            )
+            if same_dir and close:
+                return None
         conn.execute(
             """
             UPDATE prediction_audit
@@ -37,8 +56,8 @@ def snapshot_plan(verdict: dict, verdict_id: int) -> int | None:
             """
             INSERT INTO prediction_audit
                 (verdict_id, symbol, direction, mode, entry_low, entry_high,
-                 stop, t1, t2, horizon_days)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 stop, t1, t2, horizon_days, verdict_score)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -46,6 +65,7 @@ def snapshot_plan(verdict: dict, verdict_id: int) -> int | None:
                 (plan.get("mode") or "pullback"),
                 plan.get("entry_low"), plan.get("entry_high"),
                 plan.get("stop"), plan.get("t1"), plan.get("t2"), HORIZON_DAYS,
+                verdict.get("score"),
             ),
         )
         return int(cur.fetchone()["id"])
@@ -245,3 +265,92 @@ def backfill_from_history(symbol: str = "XAUUSD") -> int:
             )
         n += 1
     return n
+
+
+def calibration(symbol: str = "XAUUSD") -> dict:
+    """Score buckets -> realized outcome rates. Turns the ad-hoc evidence
+    score into a calibrated probability estimate as the ledger grows."""
+    symbol = symbol.upper()
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT verdict_score, status, count(*) n
+            FROM prediction_audit
+            WHERE symbol = %s AND verdict_score IS NOT NULL
+              AND status IN ('hit_t1', 'hit_t2', 'stopped', 'expired')
+            GROUP BY 1, 2
+            """,
+            (symbol,),
+        ).fetchall()
+    buckets = {}
+    for r in rows:
+        score = float(r["verdict_score"])
+        bucket = "strong" if abs(score) >= 4 else "moderate" if abs(score) >= 3 else "mild"
+        key = (bucket, "bearish" if score < 0 else "bullish")
+        b = buckets.setdefault(key, {"n": 0, "hit_t1": 0, "hit_t2": 0, "stopped": 0, "expired": 0})
+        b["n"] += r["n"]
+        if r["status"] in ("hit_t1", "hit_t2"):
+            b["hit_t1"] += r["n"]
+        if r["status"] == "hit_t2":
+            b["hit_t2"] += r["n"]
+        if r["status"] == "stopped":
+            b["stopped"] += r["n"]
+        if r["status"] == "expired":
+            b["expired"] += r["n"]
+    return {
+        "note": "bucket = |verdict score|; hit_t1 includes hit_t2; R accounting: "
+                "hit_t1 = +0.5R (half at T1, rest to breakeven), hit_t2 = +1.5R, stopped = -1R",
+        "buckets": [
+            {"bucket": k[0], "direction": k[1], **v,
+             "t1_rate": round(v["hit_t1"] / v["n"], 3) if v["n"] else None,
+             "expectancy_r": round(
+                 (0.5 * v["hit_t1"] + 1.5 * v["hit_t2"] - 1.0 * v["stopped"]) / v["n"], 3
+             ) if v["n"] else None}
+            for k, v in sorted(buckets.items())
+        ],
+    }
+
+
+def montecarlo(symbol: str = "XAUUSD", runs: int = 10000) -> dict:
+    """Bootstrap the decided-plan ledger: resample realized R outcomes to show
+    the distribution of cumulative R — honest about tiny samples."""
+    symbol = symbol.upper()
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT status FROM prediction_audit
+            WHERE symbol = %s AND status IN ('hit_t1', 'hit_t2', 'stopped', 'expired')
+            """,
+            (symbol,),
+        ).fetchall()
+    r_map = {"hit_t1": 0.5, "hit_t2": 1.5, "stopped": -1.0, "expired": 0.0}
+    outcomes = [r_map[r["status"]] for r in rows]
+    n = len(outcomes)
+    if n < 5:
+        return {"note": "needs >= 5 decided plans", "n": n}
+    import random
+
+    random.seed(42)  # deterministic audit numbers
+    finals = []
+    for _ in range(runs):
+        cum = 0.0
+        peak = 0.0
+        max_dd = 0.0
+        for _i in range(n):
+            cum += random.choice(outcomes)
+            peak = max(peak, cum)
+            max_dd = min(max_dd, cum - peak)
+        finals.append((cum, max_dd))
+    finals.sort(key=lambda x: x[0])
+    cums = [f[0] for f in finals]
+    dds = sorted(f[1] for f in finals)
+    return {
+        "n_decided": n,
+        "runs": runs,
+        "mean_R": round(sum(cums) / runs, 2),
+        "median_R": round(cums[runs // 2], 2),
+        "p5_R": round(cums[int(runs * 0.05)], 2),
+        "p95_R": round(cums[int(runs * 0.95)], 2),
+        "prob_loss": round(sum(1 for c in cums if c < 0) / runs, 3),
+        "median_max_drawdown_R": round(dds[runs // 2], 2),
+    }
