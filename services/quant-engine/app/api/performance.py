@@ -48,7 +48,13 @@ def evaluate(
 def summary(symbol: str = Query(default="XAUUSD"), interval: str = Query(default="1h")) -> dict:
     """Latest stored backtest run per strategy — the comparison table source."""
     symbol = symbol.upper()
+    from strategies.registry import REGISTRY
+
+    registry_ids = list(REGISTRY)
     with get_pool().connection() as conn:
+        # only the live registry — deleted strategies' old runs must not ghost
+        # into the comparison table (found: composite_sweep_mss_fvg_ob and
+        # other removed strategies still ranking here weeks after deletion)
         cur = conn.execute(
             """
             SELECT DISTINCT ON (r.strategy_id)
@@ -56,9 +62,10 @@ def summary(symbol: str = Query(default="XAUUSD"), interval: str = Query(default
                 r.metrics, r.oos_metrics, r.leakage_excluded, r.created_at
             FROM backtest_runs r
             WHERE r.symbol = %s AND r.interval = %s
+              AND r.strategy_id = ANY(%s)
             ORDER BY r.strategy_id, r.created_at DESC
             """,
-            (symbol, interval.lower()),
+            (symbol, interval.lower(), registry_ids),
         )
         rows = cur.fetchall()
     return {

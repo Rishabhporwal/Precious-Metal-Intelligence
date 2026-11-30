@@ -97,7 +97,15 @@ class LiquiditySweepStrategy(Strategy):
                             break
                         if ctx.closes[j] > price + 2 * atrv:
                             break
-        return out[-10:]
+        # dedupe: the same level re-swept on consecutive hours is one signal,
+        # not four (found: level 3631.35 emitted 4 detections in 5 hours)
+        deduped: list = []
+        for d in out:
+            if deduped and d.levels.get("level") == deduped[-1].levels.get("level") and d.direction == deduped[-1].direction:
+                deduped[-1] = d  # keep the newest
+                continue
+            deduped.append(d)
+        return deduped[-10:]
 
 
 class FairValueGapStrategy(Strategy):
