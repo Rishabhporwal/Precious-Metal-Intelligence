@@ -9,6 +9,13 @@ Budget math (1,000 weight/day, every query 1x weight):
 
 from __future__ import annotations
 
+# PANEL GATE (quant + trader consensus): do NOT build live crypto strategies
+# from this feed until >= 30 out-of-sample trades pass the same walk-forward
+# harness the gold strategies use. Sound candidates when that day comes:
+# funding-extreme mean reversion and liquidation-cascade reversal with price
+# confirmation. Per-side taker volume at 1h is the weakest input — treat as
+# context only. Free tier caps history at 7 days: forward collection is the
+# only path to a backtestable sample — keep this pipeline running.
 import logging
 from datetime import datetime
 

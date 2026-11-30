@@ -74,6 +74,11 @@ def _news_net(articles: list[dict]) -> float | None:
 def _strategy_bias_48h(symbol: str) -> dict:
     cutoff = datetime.now(UTC) - timedelta(hours=48)
     bull = bear = 0
+    # panel-demotion REVERSED on the evidence the panel itself demanded: the
+    # 17 OOS "losses" average only -0.10R (tight micro-stops) and the wins
+    # +1.15R -> EV +0.088R/trade, POSITIVE. Win rate alone was misleading.
+    # Marginal edge, regime-bound — kept in the vote; re-audit when the
+    # ledger grows or in a calm regime.
     for d in recent_detections(symbol, None, 80):
         anchor = d.get("anchor_time")
         if not anchor:

@@ -133,6 +133,11 @@ export async function registerMarketRoutes(app: FastifyInstance): Promise<void> 
     return reply.code(result.statusCode).send(result.body);
   });
 
+  app.get("/api/v1/predictions/calibration", async (_request, reply) => {
+    const result = await proxy(app, "/v1/predictions/calibration?symbol=XAUUSD");
+    return reply.code(result.statusCode).send(result.body);
+  });
+
   app.get("/api/v1/predictions/summary", async (_request, reply) => {
     const result = await proxy(app, "/v1/predictions/summary?symbol=XAUUSD");
     return reply.code(result.statusCode).send(result.body);

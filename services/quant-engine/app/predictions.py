@@ -347,10 +347,17 @@ def montecarlo(symbol: str = "XAUUSD", runs: int = 10000) -> dict:
     return {
         "n_decided": n,
         "runs": runs,
+        "sample_warning": (
+            "SAMPLE TOO SMALL — all outcomes come from ONE regime (Nov 2026 "
+            "waterfall + squeeze); these numbers describe that regime only."
+            if n < 100 else ""
+        ),
         "mean_R": round(sum(cums) / runs, 2),
         "median_R": round(cums[runs // 2], 2),
         "p5_R": round(cums[int(runs * 0.05)], 2),
         "p95_R": round(cums[int(runs * 0.95)], 2),
-        "prob_loss": round(sum(1 for c in cums if c < 0) / runs, 3),
+        # prob_loss deliberately NOT returned below n=100: on 15 same-regime
+        # samples '0% probability of loss' manufactures false confidence
+        **({"prob_loss": round(sum(1 for c in cums if c < 0) / runs, 3)} if n >= 100 else {}),
         "median_max_drawdown_R": round(dds[runs // 2], 2),
     }

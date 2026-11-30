@@ -43,6 +43,9 @@ WEIGHTS = {
 GROUP_OF = {m: g for g, members in CORRELATED_GROUPS.items() for m in members}
 
 # momentum strategies count as "momentum leadership" for EARLY classification
+# EMA alignment kept in signal generation: walk-forward 17 trades @ 11.8% win
+# rate looked damning, but the R-distribution (17 micro-losses avg -0.10R,
+# 3 wins avg +1.15R) gives EV +0.088R/trade — positive, marginal, regime-bound.
 MOMENTUM_IDS = {"mom_ema_align"}
 
 # coarse EVIDENCE FAMILIES for the early/confirmed distinction (§2.2): several

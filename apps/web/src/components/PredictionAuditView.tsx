@@ -41,10 +41,23 @@ async function getJson<T>(path: string): Promise<T | null> {
   }
 }
 
+interface CalibrationBucket {
+  bucket: string;
+  direction: string;
+  n: number;
+  hit_t1: number;
+  hit_t2: number;
+  stopped: number;
+  expired: number;
+  t1_rate: number | null;
+  expectancy_r: number | null;
+}
+
 export default async function PredictionAuditView() {
-  const [audit, summary] = await Promise.all([
+  const [audit, summary, calibration] = await Promise.all([
     getJson<{ predictions?: Prediction[] }>("/api/v1/predictions/audit?symbol=XAUUSD&limit=50"),
     getJson<Summary>("/api/v1/predictions/summary?symbol=XAUUSD"),
+    getJson<{ buckets?: CalibrationBucket[] }>("/api/v1/predictions/calibration?symbol=XAUUSD"),
   ]);
   const rows = audit?.predictions ?? [];
   const stats = summary
@@ -76,6 +89,49 @@ export default async function PredictionAuditView() {
           </div>
         ))}
       </div>
+
+      {calibration?.buckets && calibration.buckets.length > 0 && (
+        <div className="mt-5 rounded-lg border border-line-subtle bg-card p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-faint">
+            Score calibration — monitoring, not evidence
+          </div>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
+            Does the verdict score predict outcomes? Raw counts below — n is small
+            ({calibration.buckets.reduce((a, b) => a + b.n, 0)} decided outcomes, single regime),
+            treat as directional only.
+          </p>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-[12px]">
+              <thead>
+                <tr className="text-left text-[10.5px] uppercase tracking-wider text-faint">
+                  <th className="pb-1.5">Score band</th>
+                  <th className="pb-1.5">Direction</th>
+                  <th className="pb-1.5">Decided</th>
+                  <th className="pb-1.5">Hit T1</th>
+                  <th className="pb-1.5">Hit T2</th>
+                  <th className="pb-1.5">Stopped</th>
+                  <th className="pb-1.5">Expectancy</th>
+                </tr>
+              </thead>
+              <tbody className="num">
+                {calibration.buckets.map((b, i) => (
+                  <tr key={i} className="border-t border-line-subtle">
+                    <td className="py-1.5 font-semibold text-ink">{b.bucket}</td>
+                    <td className="py-1.5 text-muted">{b.direction}</td>
+                    <td className="py-1.5 text-ink">{b.n}</td>
+                    <td className="py-1.5 text-muted">{b.hit_t1}</td>
+                    <td className="py-1.5 text-muted">{b.hit_t2}</td>
+                    <td className="py-1.5 text-muted">{b.stopped}</td>
+                    <td className={`py-1.5 font-semibold ${(b.expectancy_r ?? 0) >= 0 ? "text-up" : "text-down"}`}>
+                      {b.expectancy_r == null ? "—" : `${b.expectancy_r > 0 ? "+" : ""}${b.expectancy_r}R`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="mt-6 space-y-3">
         {rows.length === 0 && (

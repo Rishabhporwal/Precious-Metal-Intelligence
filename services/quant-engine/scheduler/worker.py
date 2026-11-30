@@ -113,6 +113,15 @@ def sync_news() -> None:
     logger.info("news sync: %d articles fetched, %d new rows", len(articles), written)
 
 
+def sync_plan_alerts() -> None:
+    """Notify Telegram when a live plan's entry/stop/target level is touched."""
+    from app.plan_alerts import check_and_alert
+
+    n = check_and_alert("XAUUSD")
+    if n:
+        logger.info("plan-level alerts sent: %s", n)
+
+
 def sync_news_backlog() -> None:
     """Classify the unclassified news backlog until it is under control.
 
@@ -303,6 +312,10 @@ def run() -> None:
             if now - last["cftc"] >= CFTC_INTERVAL:
                 sync_cftc(cftc)
                 last["cftc"] = now
+            try:
+                sync_plan_alerts()
+            except Exception as exc:  # noqa: BLE001 — alerts must not kill the cycle
+                logger.warning("plan alerts failed: %s", exc)
             try:
                 sync_news_backlog()
             except Exception as exc:  # noqa: BLE001 — classification must not kill the cycle
