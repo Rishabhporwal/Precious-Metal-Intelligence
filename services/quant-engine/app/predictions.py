@@ -56,8 +56,8 @@ def snapshot_plan(verdict: dict, verdict_id: int) -> int | None:
             """
             INSERT INTO prediction_audit
                 (verdict_id, symbol, direction, mode, entry_low, entry_high,
-                 stop, t1, t2, horizon_days, verdict_score)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 stop, t1, t2, horizon_days, verdict_score, regime_tag)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -66,6 +66,7 @@ def snapshot_plan(verdict: dict, verdict_id: int) -> int | None:
                 plan.get("entry_low"), plan.get("entry_high"),
                 plan.get("stop"), plan.get("t1"), plan.get("t2"), HORIZON_DAYS,
                 verdict.get("score"),
+                (verdict.get("regime") or {}).get("tag"),
             ),
         )
         return int(cur.fetchone()["id"])

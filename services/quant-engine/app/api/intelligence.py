@@ -69,3 +69,16 @@ def cross_market(symbol: str = Query(default="XAUUSD"), days: int = Query(defaul
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
+
+
+from fastapi import Query
+
+from app.regime import compute_regime, regime_history_recent
+
+
+@router.get("/regime")
+def regime(days_history: int = Query(default=10, ge=1, le=100)) -> dict:
+    """Current market regime + recent flip history (rules-based, transparent)."""
+    regime = compute_regime()
+    regime["recent_history"] = regime_history_recent(days_history)
+    return regime

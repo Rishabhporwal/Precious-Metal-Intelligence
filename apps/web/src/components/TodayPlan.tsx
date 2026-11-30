@@ -43,6 +43,7 @@ interface Verdict {
   drivers?: VerdictDriver[];
   narrative?: string | null;
   invalidations?: string[];
+  regime?: { tag?: string; vol_state?: string; rates_state?: string; vol_pct?: number };
   as_of: string;
   plan?: VerdictPlan;
   key_levels?: { supports?: number[]; resistances?: number[]; prev_day_low?: number; prev_day_high?: number };
@@ -437,6 +438,13 @@ export async function TodayPlan() {
             <div className="text-[11px] font-semibold uppercase tracking-widest text-faint">
               Our analysis
             </div>
+            {verdict?.regime?.tag && verdict.regime.tag !== "unknown" && (
+              <p className="mt-2 text-[12.5px] font-medium leading-relaxed text-ink">
+                Regime: <span className="text-gold">{verdict.regime.tag}</span>
+                {verdict.regime.vol_state ? ` (volatility ${verdict.regime.vol_state}` : ""}
+                {verdict.regime.rates_state ? `, rates ${verdict.regime.rates_state})` : ")"}
+              </p>
+            )}
             {contextLine && (
               <p className="mt-2 text-[12.5px] font-medium leading-relaxed text-ink">{contextLine}</p>
             )}

@@ -113,6 +113,54 @@ def sync_news() -> None:
     logger.info("news sync: %d articles fetched, %d new rows", len(articles), written)
 
 
+def sync_regime() -> dict:
+    """Compute the current regime, record flips, and alert stale plans.
+
+    Hysteresis: a flip only alerts once the NEW tag has been recorded twice
+    (two consecutive computations agree) — wiggle-proofing."""
+    from app import regime as regime_mod
+    from providers.telegram import send_message
+
+    regime = regime_mod.compute_regime()
+    regime_mod.record_regime(regime)
+    tag = regime.get("tag", "unknown")
+
+    # how many consecutive identical new tags? need 2 before alerting
+    history = regime_mod.regime_history_recent(3)
+    stable = len(history) >= 2 and all(h["tag"] == tag for h in history[:2])
+
+    # pending plans issued under a different regime
+    with get_pool().connection() as conn:
+        plans = conn.execute(
+            """
+            SELECT id, direction, regime_tag, flip_alerted, stop, t1
+            FROM prediction_audit WHERE symbol = 'XAUUSD' AND status = 'pending'
+            """
+        ).fetchall()
+    stale = [
+        p for p in plans
+        if p["regime_tag"] and p["regime_tag"] != tag and not p["flip_alerted"]
+    ]
+    if stale and stable:
+        ids = ", ".join(f"#{p['id']}" for p in stale)
+        ok, err = send_message(
+            f"⚠️ Aurex REGIME FLIP: now '{tag}' — "
+            f"plans {ids} were issued under '{stale[0]['regime_tag']}'. "
+            f"Those plans are stale: stand down or re-issue."
+        )
+        if ok:
+            with get_pool().connection() as conn:
+                for p in stale:
+                    conn.execute(
+                        "UPDATE prediction_audit SET flip_alerted = true WHERE id = %s",
+                        (p["id"],),
+                    )
+            logger.info("regime-flip alert sent for %s", ids)
+        else:
+            logger.warning("regime-flip alert failed: %s", err)
+    return regime
+
+
 def sync_plan_alerts() -> None:
     """Notify Telegram when a live plan's entry/stop/target level is touched."""
     from app.plan_alerts import check_and_alert
@@ -312,6 +360,10 @@ def run() -> None:
             if now - last["cftc"] >= CFTC_INTERVAL:
                 sync_cftc(cftc)
                 last["cftc"] = now
+            try:
+                sync_regime()
+            except Exception as exc:  # noqa: BLE001 — regime is context, never critical
+                logger.warning("regime sync failed: %s", exc)
             try:
                 sync_plan_alerts()
             except Exception as exc:  # noqa: BLE001 — alerts must not kill the cycle

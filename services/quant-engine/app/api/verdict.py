@@ -35,6 +35,17 @@ DRIVER_WEIGHTS = {
 }
 
 
+def _current_regime() -> dict:
+    """Rules-based regime tag (see app/regime.py) — attached to every verdict
+    and stored with every audited plan so 'wrong in a regime' becomes checkable."""
+    from app.regime import compute_regime
+
+    try:
+        return compute_regime()
+    except Exception as exc:  # noqa: BLE001 — regime is context, never critical
+        return {"tag": "unknown", "error": str(exc)}
+
+
 def _cot_delta_week() -> float | None:
     """Managed-money net COT position, 1-week delta (contracts)."""
     with get_pool().connection() as conn:
@@ -186,12 +197,17 @@ async def generate(symbol: str = Query(default="XAUUSD")) -> dict:
         news_net=_news_net(latest_news(30, classified_only=True)),
         gld_delta=(gld_holdings_summary(30) or {}).get("delta_tonnes"),
         cot_delta=_cot_delta_week(),
+        regime=_current_regime(),
     )
     if "error" in v:
         raise HTTPException(status_code=409, detail=v["error"])
 
     narrative, llm_meta = await _narrative(v)
-    vid = _persist(v, narrative, {**(llm_meta or {}), "evidence_split": v.get("evidence_split")})
+    vid = _persist(v, narrative, {
+        **(llm_meta or {}),
+        "evidence_split": v.get("evidence_split"),
+        "regime": v.get("regime"),
+    })
     try:
         snapshot_plan(v, vid)
     except Exception as exc:  # noqa: BLE001 — audit failure must not break the verdict
@@ -224,4 +240,6 @@ def latest(symbol: str = Query(default="XAUUSD")) -> dict:
             meta = {}  # corrupted meta — degrade to empty, never crash the read
     if isinstance(meta, dict) and "evidence_split" in meta:
         row["evidence_split"] = meta["evidence_split"]
+    if isinstance(meta, dict) and meta.get("regime"):
+        row["regime"] = meta["regime"]
     return row

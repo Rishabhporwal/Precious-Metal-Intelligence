@@ -278,6 +278,7 @@ def build_verdict(
     news_net: float | None,
     gld_delta: float | None = None,
     cot_delta: float | None = None,
+    regime: dict | None = None,
 ) -> dict:
     now = datetime.now(UTC)
     if quote_price is None:
@@ -402,6 +403,7 @@ def build_verdict(
         "symbol": symbol,
         "as_of": now.isoformat(),
         "price": quote_price,
+        "regime": regime or {"tag": "unknown"},
         "direction": direction,
         "confidence": confidence,
         "score": score,

@@ -35,6 +35,7 @@ SERIES_WATCHLIST = {
     "PAYEMS": "All Employees, Total Nonfarm (nonfarm payrolls)",
     "UNRATE": "Unemployment Rate",
     "DCOILWTICO": "Crude Oil Prices: WTI — Cushing, Oklahoma (daily spot)",
+    "GVZCLS": "CBOE Gold ETF Volatility Index (GVZ) — daily close",
 }
 
 # Releases we track for the economic calendar (FRED release IDs)
