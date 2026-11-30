@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api.backtests import run_backtest_for
@@ -87,19 +89,15 @@ def summary(symbol: str = Query(default="XAUUSD"), interval: str = Query(default
     }
 
 
-@router.post("/walkforward")
-def walkforward(
-    symbol: str = Query(default="XAUUSD"),
-    interval: str = Query(default="1h"),
-    folds: int = Query(default=4, ge=2, le=8),
-    warmup: int = Query(default=100, ge=50, le=400),
-    limit: int = Query(default=3000, ge=400, le=4000),
+def run_walkforward(
+    symbol: str,
+    interval: str = "1h",
+    folds: int = 4,
+    warmup: int = 100,
+    limit: int = 3000,
 ) -> dict:
-    """Rolling out-of-sample validation: split the candle history into K
-    sequential folds, backtest each fold (strategy params are FIXED defaults —
-    nothing is fitted on any fold, so every fold is honest out-of-sample).
-    Reports per-fold and aggregate OOS metrics."""
-    symbol = symbol.upper()
+    """Core walk-forward: K sequential out-of-sample folds with FIXED default
+    params (nothing fitted on any fold) — every fold is honest OOS."""
     from app.marketdata import store as md_store
     from backtesting.engine import run_backtest
     from providers.base import CandleInterval
@@ -150,3 +148,49 @@ def walkforward(
             "aggregate_win_rate": round(wins / oos_trades, 3) if oos_trades else None,
         }
     return {"symbol": symbol, "interval": interval, "folds": folds, "strategies": per_strategy}
+
+
+def persist_walkforward(result: dict) -> int:
+    with get_pool().connection() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO walkforward_runs (symbol, interval, folds, results)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id
+            """,
+            (result["symbol"], result["interval"], result["folds"],
+             json.dumps(result["strategies"])),
+        )
+        return int(cur.fetchone()["id"])
+
+
+@router.post("/walkforward")
+def walkforward(
+    symbol: str = Query(default="XAUUSD"),
+    interval: str = Query(default="1h"),
+    folds: int = Query(default=4, ge=2, le=8),
+    warmup: int = Query(default=100, ge=50, le=400),
+    limit: int = Query(default=3000, ge=400, le=4000),
+    persist: bool = Query(default=False),
+) -> dict:
+    result = run_walkforward(symbol.upper(), interval, folds, warmup, limit)
+    if persist:
+        result["run_id"] = persist_walkforward(result)
+    return result
+
+
+@router.get("/walkforward/history")
+def walkforward_history(symbol: str = Query(default="XAUUSD"), limit: int = Query(default=10, ge=1, le=50)) -> dict:
+    with get_pool().connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, interval, folds, results, created_at FROM walkforward_runs
+            WHERE symbol = %s ORDER BY created_at DESC LIMIT %s
+            """,
+            (symbol.upper(), limit),
+        ).fetchall()
+    return {"count": len(rows), "runs": [
+        {"id": r["id"], "interval": r["interval"], "folds": r["folds"],
+         "results": r["results"], "created_at": r["created_at"].isoformat()} for r in rows
+    ]}
+

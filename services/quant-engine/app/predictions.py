@@ -275,11 +275,11 @@ def calibration(symbol: str = "XAUUSD") -> dict:
     with get_pool().connection() as conn:
         rows = conn.execute(
             """
-            SELECT verdict_score, status, count(*) n
+            SELECT verdict_score, status, regime_tag, count(*) n
             FROM prediction_audit
             WHERE symbol = %s AND verdict_score IS NOT NULL
               AND status IN ('hit_t1', 'hit_t2', 'stopped', 'expired')
-            GROUP BY 1, 2
+            GROUP BY 1, 2, 3
             """,
             (symbol,),
         ).fetchall()
@@ -287,7 +287,8 @@ def calibration(symbol: str = "XAUUSD") -> dict:
     for r in rows:
         score = float(r["verdict_score"])
         bucket = "strong" if abs(score) >= 4 else "moderate" if abs(score) >= 3 else "mild"
-        key = (bucket, "bearish" if score < 0 else "bullish")
+        regime_word = (r["regime_tag"] or "unknown").split("/")[0] if r["regime_tag"] else "unknown"
+        key = (bucket, "bearish" if score < 0 else "bullish", regime_word)
         b = buckets.setdefault(key, {"n": 0, "hit_t1": 0, "hit_t2": 0, "stopped": 0, "expired": 0})
         b["n"] += r["n"]
         if r["status"] in ("hit_t1", "hit_t2"):
@@ -302,7 +303,7 @@ def calibration(symbol: str = "XAUUSD") -> dict:
         "note": "bucket = |verdict score|; hit_t1 includes hit_t2; R accounting: "
                 "hit_t1 = +0.5R (half at T1, rest to breakeven), hit_t2 = +1.5R, stopped = -1R",
         "buckets": [
-            {"bucket": k[0], "direction": k[1], **v,
+            {"bucket": k[0], "direction": k[1], "regime": k[2], **v,
              "t1_rate": round(v["hit_t1"] / v["n"], 3) if v["n"] else None,
              "expectancy_r": round(
                  (0.5 * v["hit_t1"] + 1.5 * v["hit_t2"] - 1.0 * v["stopped"]) / v["n"], 3

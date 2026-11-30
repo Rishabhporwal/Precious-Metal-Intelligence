@@ -161,6 +161,26 @@ def sync_regime() -> dict:
     return regime
 
 
+def sync_walkforward() -> None:
+    """Daily walk-forward persistence: 1h tactical folds + DEEP daily folds.
+
+    The daily interval spans 19 years of stored candles — every regime
+    (2008, 2011 top, 2013 crash, 2020 covid, 2022 rates, the Nov-2026
+    waterfall) — which is the multi-regime evidence the verdict weights
+    have never had."""
+    from app.api.backtests import persist_walkforward, run_walkforward
+
+    tactical = run_walkforward("XAUUSD", "1h", folds=4, warmup=100, limit=3000)
+    persist_walkforward(tactical)
+    deep = run_walkforward("XAUUSD", "1day", folds=5, warmup=60, limit=4500)
+    deep["run_id"] = persist_walkforward(deep)
+    for sid, v in deep["strategies"].items():
+        logger.info(
+            "walk-forward daily %s: %s OOS trades, win rate %s",
+            sid, v["total_oos_trades"], v["aggregate_win_rate"],
+        )
+
+
 def sync_plan_alerts() -> None:
     """Notify Telegram when a live plan's entry/stop/target level is touched."""
     from app.plan_alerts import check_and_alert
@@ -364,6 +384,10 @@ def run() -> None:
                 sync_regime()
             except Exception as exc:  # noqa: BLE001 — regime is context, never critical
                 logger.warning("regime sync failed: %s", exc)
+            try:
+                sync_walkforward()
+            except Exception as exc:  # noqa: BLE001 — validation must not kill the cycle
+                logger.warning("walk-forward failed: %s", exc)
             try:
                 sync_plan_alerts()
             except Exception as exc:  # noqa: BLE001 — alerts must not kill the cycle

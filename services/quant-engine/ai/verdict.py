@@ -399,11 +399,31 @@ def build_verdict(
     if stale_note:
         confidence = "low"
         invalidations = list(invalidations) + [stale_note]
+    macro = None
+    try:
+        from app.regime import macro_alignment
+
+        macro = macro_alignment(direction)
+    except Exception:  # noqa: BLE001 — context, never critical
+        macro = None
+
+    # macro confirmation: a counter-macro call is a flow/squeeze bet with
+    # higher mean-reversion risk — notch confidence down one level
+    if macro and macro.get("alignment") == "counter-macro" and confidence in ("high", "moderate"):
+        confidence = "moderate" if confidence == "high" else "low"
+        invalidations = list(invalidations) + [(
+            "MACRO-COUNTER: gold is moving against the prevailing real-yield/dollar "
+            "driver — this call is a flow/squeeze bet, structurally more prone to "
+            "mean reversion than a macro-confirmed move."
+        )]
+        macro = None
+
     return {
         "symbol": symbol,
         "as_of": now.isoformat(),
         "price": quote_price,
         "regime": regime or {"tag": "unknown"},
+        "macro_alignment": macro,
         "direction": direction,
         "confidence": confidence,
         "score": score,

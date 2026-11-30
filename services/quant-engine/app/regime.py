@@ -194,3 +194,44 @@ def record_regime(regime: dict) -> bool:
              __import__("json").dumps({k: v for k, v in regime.items() if k != "tag"}, default=str)),
         )
         return True
+
+
+def macro_alignment(direction: str) -> dict:
+    """Is the verdict direction macro-confirmed or counter-macro?
+
+    Gold's primary valuation anchor is the real yield: falling real yields +
+    falling dollar = macro-bullish for gold; rising = macro-bearish. Uses
+    LAGGED series (previous completed daily observation) so a plan generated
+    before an observation never leaks same-day information.
+    """
+    d = "bullish" in direction or direction == "LONG" or direction == "long"
+    dxy = _series_obs("DTWEXBGS")
+    real = _series_obs("DFII10")
+    out = {"alignment": "unknown", "components": {}}
+    if len(dxy) >= 26:
+        w = dxy[-27:-1]  # lagged: exclude the latest observation
+        chg = (w[-1][1] / w[0][1] - 1) * 100
+        out["components"]["dxy_20d_chg_pct"] = round(chg, 2)
+        dxy_macro = "bearish" if chg > 0 else "bullish" if chg < 0 else None  # dollar up = gold bearish
+        out["components"]["dxy_macro"] = dxy_macro
+    if len(real) >= 26:
+        w = real[-27:-1]
+        chg = w[-1][1] - w[0][1]
+        out["components"]["real_yield_20d_chg"] = round(chg, 3)
+        real_macro = "bearish" if chg > 0.05 else "bullish" if chg < -0.05 else None  # real yields up = gold bearish
+        out["components"]["real_yield_macro"] = real_macro
+    macros = [v for v in out["components"].values() if isinstance(v, str)]
+    if not macros:
+        return out
+    if all(m == "bullish" for m in macros):
+        macro = "bullish"
+    elif all(m == "bearish" for m in macros):
+        macro = "bearish"
+    else:
+        out["alignment"] = "neutral"
+        return out
+    if macro == ("bullish" if d else "bearish"):
+        out["alignment"] = "macro-confirmed"
+    else:
+        out["alignment"] = "counter-macro"
+    return out
