@@ -399,6 +399,16 @@ def build_verdict(
     if stale_note:
         confidence = "low"
         invalidations = list(invalidations) + [stale_note]
+    # spread/slippage-aware sizing + quality gate (trader panel P3)
+    sizing = None
+    try:
+        from app.sizing import size_plan
+
+        if plan and plan.get("stop") and (plan.get("entry_low") or quote_price):
+            entry_ref = (plan["entry_low"] + plan["entry_high"]) / 2 if plan.get("entry_low") else quote_price
+            sizing = size_plan(direction, float(entry_ref), float(plan["stop"]))
+    except Exception:  # noqa: BLE001 — sizing is advisory, never critical
+        sizing = None
     macro = None
     try:
         from app.regime import macro_alignment
@@ -424,6 +434,7 @@ def build_verdict(
         "price": quote_price,
         "regime": regime or {"tag": "unknown"},
         "macro_alignment": macro,
+        "sizing": sizing,
         "direction": direction,
         "confidence": confidence,
         "score": score,

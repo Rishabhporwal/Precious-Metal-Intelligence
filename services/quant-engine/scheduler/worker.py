@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from datetime import UTC, datetime
 
 from app.db import get_pool
 from app.macrodata import (
@@ -159,6 +160,52 @@ def sync_regime() -> dict:
         else:
             logger.warning("regime-flip alert failed: %s", err)
     return regime
+
+
+_crypto_last = {"candles": 0.0, "deriv": 0.0, "crosscheck": 0.0}
+CRYPTO_CANDLES_SECONDS = int(os.environ.get("CRYPTO_CANDLES_SECONDS", "900"))   # 15 min, 3w
+CRYPTO_DERIV_SECONDS = int(os.environ.get("CRYPTO_DERIV_SECONDS", "1800"))      # 30 min, 9w
+CROSSCHECK_SECONDS = int(os.environ.get("CROSSCHECK_SECONDS", "1800"))          # 30 min
+
+
+def sync_crypto() -> None:
+    """BTC/ETH/SOL + price cross-check on the free-tier cadence."""
+    import time as _t
+
+    from ingestion import crypto
+    from ingestion.worker import _cross_source_price_check
+
+    now = _t.monotonic()
+    if now - _crypto_last["crosscheck"] >= CROSSCHECK_SECONDS:
+        _crypto_last["crosscheck"] = now
+        _cross_source_price_check()
+    if now - _crypto_last["candles"] >= CRYPTO_CANDLES_SECONDS:
+        _crypto_last["candles"] = now
+        crypto.sync_candles()
+    if now - _crypto_last["deriv"] >= CRYPTO_DERIV_SECONDS:
+        _crypto_last["deriv"] = now
+        crypto.sync_deriv()
+
+
+def sync_watchdog() -> None:
+    from app.watchdog import check_feeds
+
+    check_feeds()
+
+
+def sync_snapshot() -> None:
+    from app.snapshot import snapshot
+
+    res = snapshot()
+    logger.info("nightly snapshot: %s", res)
+
+
+def sync_retro() -> None:
+    from app.retro import send_retro
+
+    ok, _send_err = send_retro()
+    if ok:
+        logger.info("weekly retro sent")
 
 
 def sync_walkforward() -> None:
@@ -367,6 +414,8 @@ def run() -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("prediction grading failed: %s", exc)
 
+    last_snapshot_date = None
+    last_retro_date = None
     while True:
         time.sleep(30)
         now = time.monotonic()
@@ -381,13 +430,29 @@ def run() -> None:
                 sync_cftc(cftc)
                 last["cftc"] = now
             try:
+                sync_watchdog()
+            except Exception as exc:  # noqa: BLE001 — watchdog must not kill the cycle
+                logger.warning("watchdog failed: %s", exc)
+            try:
+                sync_crypto()
+            except Exception as exc:  # noqa: BLE001 — crypto must never break gold ingestion
+                logger.warning("crypto sync failed: %s", exc)
+            try:
                 sync_regime()
             except Exception as exc:  # noqa: BLE001 — regime is context, never critical
                 logger.warning("regime sync failed: %s", exc)
             try:
+                now_gst_hour = datetime.now(UTC).hour
+                today = datetime.now(UTC).date().isoformat()
+                if now_gst_hour == 0 and last_snapshot_date != today:
+                    sync_snapshot()
+                    last_snapshot_date = today
+                if datetime.now(UTC).weekday() == 0 and now_gst_hour in (4, 5) and last_retro_date != today:
+                    sync_retro()  # Monday ~08:00-09:00 GST, once
+                    last_retro_date = today
                 sync_walkforward()
             except Exception as exc:  # noqa: BLE001 — validation must not kill the cycle
-                logger.warning("walk-forward failed: %s", exc)
+                logger.warning("walk-forward/snapshot failed: %s", exc)
             try:
                 sync_plan_alerts()
             except Exception as exc:  # noqa: BLE001 — alerts must not kill the cycle

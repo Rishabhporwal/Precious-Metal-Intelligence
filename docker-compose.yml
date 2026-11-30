@@ -121,6 +121,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/quant.Dockerfile
     container_name: pmi-scheduler
+    volumes:
+      - ./backups:/backups
     command: ["python", "-m", "scheduler"]
     environment:
       ENV: production
